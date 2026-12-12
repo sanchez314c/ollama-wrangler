@@ -145,11 +145,48 @@
             color: var(--text-primary);
             overflow: hidden;
             -webkit-font-smoothing: antialiased;
-            padding: 16px;
+            /* Transparent margin for the app-drawn shadow. Must exceed the shadow
+               extent (~38px) or the window edge clips it square. Must match
+               PANEL_INSET in renderer.js resize handles. */
+            padding: 40px;
             height: 100vh;
             box-sizing: border-box;
             -webkit-app-region: drag;
         }
+
+        /* App-drawn window shadow: layered, fades inside the margin, radius equals
+           the panel corner radius. Applies only in 'app' chrome mode. */
+        body::before {
+            content: '';
+            position: fixed;
+            inset: 40px;
+            border-radius: var(--radius-xl);
+            box-shadow:
+                0 1px 3px rgba(0, 0, 0, 0.30),
+                0 6px 14px -2px rgba(0, 0, 0, 0.32),
+                0 14px 30px -6px rgba(0, 0, 0, 0.38);
+            pointer-events: none;
+            z-index: -1;
+        }
+
+        /* Compositor chrome (Hyprland): the window IS the panel. The compositor
+           rounds the corners and draws the shadow outside the window, so a
+           transparent margin would push the resize grab zone 40px outside. */
+        html.compositor-chrome body { padding: 0; }
+        html.compositor-chrome body::before { display: none; }
+
+        /* App-drawn resize grab strips (app-chrome mode, Linux non-Hyprland + Windows):
+           the system resize border is off, so these sit on the visible panel edge.
+           Positioning is set inline by renderer.js; cursor per edge. */
+        .resize-handle {
+            position: fixed;
+            z-index: 2147483647;
+            -webkit-app-region: no-drag;
+        }
+        .resize-handle[data-edge='top'], .resize-handle[data-edge='bottom'] { cursor: ns-resize; }
+        .resize-handle[data-edge='left'], .resize-handle[data-edge='right'] { cursor: ew-resize; }
+        .resize-handle[data-edge='top-left'], .resize-handle[data-edge='bottom-right'] { cursor: nwse-resize; }
+        .resize-handle[data-edge='top-right'], .resize-handle[data-edge='bottom-left'] { cursor: nesw-resize; }
 
         /* ═══════════════════════════════════════════════════════════════
            APP CONTAINER + RAINBOW STRIP

@@ -14,6 +14,136 @@ let runningModels = [];
 let isShuttingDown = false;
 let ollamaRunning = false;
 
+// ── Window chrome mode ──
+// Hyprland ('compositor'): the window IS the panel — drop the transparent margin
+// and CSS shadow so the compositor-drawn edge is the visible edge.
+if (window.electronAPI && window.electronAPI.windowChrome === 'compositor') {
+  document.documentElement.classList.add('compositor-chrome');
+}
+
+// ── App-drawn resize grab strips ──
+// In 'app' chrome mode the real window edge sits out in the transparent shadow
+// margin, so these strips on the visible panel edge do the resizing (IPC below).
+(() => {
+  // Must match the body padding (shadow margin) in index.html.
+  const PANEL_INSET = 40;
+  const EDGE = 8;
+  const CORNER = 18;
+  const MIN_SIZE = { width: 900, height: 600 };
+  const api = window.electronAPI;
+  if (!api) return;
+  // Only where the app draws its own resize (Linux non-Hyprland, Windows);
+  // macOS and Hyprland keep native resize.
+  const appDrawnResize =
+    api.windowChrome === 'app' && (api.platform === 'linux' || api.platform === 'win32');
+  if (!appDrawnResize) return;
+
+  const edges = [
+    'top',
+    'right',
+    'bottom',
+    'left',
+    'top-left',
+    'top-right',
+    'bottom-left',
+    'bottom-right',
+  ];
+
+  function placement(edge) {
+    const near = PANEL_INSET - EDGE / 2;
+    const cornerNear = PANEL_INSET - CORNER / 2;
+    switch (edge) {
+      case 'top':
+        return { top: near, left: PANEL_INSET + CORNER / 2, right: PANEL_INSET + CORNER / 2, height: EDGE };
+      case 'bottom':
+        return { bottom: near, left: PANEL_INSET + CORNER / 2, right: PANEL_INSET + CORNER / 2, height: EDGE };
+      case 'left':
+        return { left: near, top: PANEL_INSET + CORNER / 2, bottom: PANEL_INSET + CORNER / 2, width: EDGE };
+      case 'right':
+        return { right: near, top: PANEL_INSET + CORNER / 2, bottom: PANEL_INSET + CORNER / 2, width: EDGE };
+      case 'top-left':
+        return { top: cornerNear, left: cornerNear, width: CORNER, height: CORNER };
+      case 'top-right':
+        return { top: cornerNear, right: cornerNear, width: CORNER, height: CORNER };
+      case 'bottom-left':
+        return { bottom: cornerNear, left: cornerNear, width: CORNER, height: CORNER };
+      case 'bottom-right':
+        return { bottom: cornerNear, right: cornerNear, width: CORNER, height: CORNER };
+    }
+  }
+
+  // New bounds after dragging `edge` by (dx, dy) from `start`, min size respected.
+  // Mirrors src/window-resize.js (renderer has no require, so local copy).
+  function resizedBounds(start, edge, dx, dy) {
+    let { x, y, width, height } = start;
+    if (edge.includes('right')) width = Math.max(MIN_SIZE.width, start.width + dx);
+    if (edge.includes('bottom')) height = Math.max(MIN_SIZE.height, start.height + dy);
+    if (edge.includes('left')) {
+      width = Math.max(MIN_SIZE.width, start.width - dx);
+      x = start.x + start.width - width;
+    }
+    if (edge.includes('top')) {
+      height = Math.max(MIN_SIZE.height, start.height - dy);
+      y = start.y + start.height - height;
+    }
+    return { x, y, width, height };
+  }
+
+  let drag = null;
+
+  for (const edge of edges) {
+    const handle = document.createElement('div');
+    handle.className = 'resize-handle';
+    handle.dataset.edge = edge;
+    Object.assign(handle.style, placement(edge));
+    handle.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      const state = {
+        edge,
+        startX: event.screenX,
+        startY: event.screenY,
+        start: null,
+        frame: null,
+        lastX: event.screenX,
+        lastY: event.screenY,
+      };
+      drag = state;
+      api.windowGetBounds().then(bounds => {
+        if (drag === state) state.start = bounds;
+      });
+    });
+    handle.addEventListener('pointermove', event => {
+      if (!drag) return;
+      drag.lastX = event.screenX;
+      drag.lastY = event.screenY;
+      if (drag.frame !== null || !drag.start) return;
+      drag.frame = requestAnimationFrame(() => {
+        drag.frame = null;
+        if (!drag || !drag.start) return;
+        const next = resizedBounds(
+          drag.start,
+          drag.edge,
+          drag.lastX - drag.startX,
+          drag.lastY - drag.startY
+        );
+        api.windowSetBounds(next);
+      });
+    });
+    const endDrag = event => {
+      if (drag && drag.frame !== null) cancelAnimationFrame(drag.frame);
+      drag = null;
+      if (handle.hasPointerCapture(event.pointerId)) {
+        handle.releasePointerCapture(event.pointerId);
+      }
+    };
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', endDrag);
+    document.body.appendChild(handle);
+  }
+})();
+
 // Initialize
 document.addEventListener('DOMContentLoaded', async () => {
   try {

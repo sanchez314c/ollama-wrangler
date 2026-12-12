@@ -1,5 +1,18 @@
 # Ollama Wrangler Changelog
 
+## 2026-12-11 — Window fix (Hyprland compositor chrome vs app chrome)
+
+Ported the meta-mover window behavior to this repo's plain-JS structure:
+
+- `src/window-chrome.js` (new): `detectWindowChrome` — Hyprland (HYPRLAND_INSTANCE_SIGNATURE or XDG_CURRENT_DESKTOP) = 'compositor', everything else = 'app'; plus `usesAppDrawnResize` (Linux non-Hyprland + Windows) and `needsX11ForAppResize`.
+- `src/hyprland-window-controls.js` (new): minimize/maximize via Hyprland commands addressed to this app's own window (matched by main-process pid): Omarchy `omarchy-hyprland-window-minimize` with special-workspace fallback; Lua `hl.dsp.window.fullscreen` toggle with classic dispatcher fallback. Injectable exec for tests.
+- `src/window-resize.js` (new): pure resize math (`resizedBounds`) and IPC bounds validation (`sanitizeBounds`), min size 900×600.
+- `src/main.js`: XWayland switch (`ozone-platform x11`) before ready on non-Hyprland Linux; `disable-gpu-compositing` now skipped when chrome is 'compositor' (on native Wayland a hidden window never composites a first frame, so `ready-to-show` never fires and the window never shows); `resizable: false` where the app draws its own resize; minWidth/minHeight 900×600; window-minimize/-maximize route through HyprlandWindowControls on Hyprland with Electron fallback; new `window-get-bounds` / `window-set-bounds` IPC with sanitize + clamp.
+- `src/preload.js`: exposes `windowChrome`, `platform`, `windowGetBounds`, `windowSetBounds` (plain CommonJS preload, so process.env is a live read — no bundler static replacement).
+- `src/index.html`: body padding 16→40px transparent shadow margin (app chrome), `body::before` layered shadow with radius = `--radius-xl` (20px), `html.compositor-chrome` overrides (padding 0, no shadow), `.resize-handle` CSS.
+- `src/renderer.js`: adds `compositor-chrome` class on Hyprland; app-drawn resize grab strips (4 edges + 4 corners, correct cursors, rAF-throttled setBounds) on the visible panel edge in app-chrome Linux/Windows.
+- `tests/window-fix.test.js` (new): plain-Node tests (repo has no test framework; none added) — 20 checks, all pass.
+
 ## 2026-03-27 — Final Quality Gate (codereview Step 10)
 
 **Security:**

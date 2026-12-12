@@ -60,19 +60,47 @@ const ALLOWED_URL_PROTOCOLS = new Set(['https:', 'http:']);
 
 const store = new Store();
 
+// ── Window chrome detection (Hyprland vs everything else) ──
+const { detectWindowChrome, usesAppDrawnResize, needsX11ForAppResize } = require('./window-chrome');
+const { HyprlandWindowControls, execFilePort } = require('./hyprland-window-controls');
+const { sanitizeBounds } = require('./window-resize');
+
+// Matches the MIN_SIZE clamp in the renderer's resize grab strips.
+const MIN_WINDOW_SIZE = { width: 900, height: 600 };
+
+const windowChrome = detectWindowChrome(process.platform, process.env);
+
+// Native Wayland cannot move a window, so left/top app-drawn resize would fail.
+// Linux desktops that need app-drawn resize (GNOME, KDE...) run through XWayland.
+// Must run before app ready.
+if (needsX11ForAppResize(process.platform, process.env)) {
+  app.commandLine.appendSwitch('ozone-platform', 'x11');
+}
+
 // ── Platform-specific Chromium flags ──
 // Must be set BEFORE app.ready — works in source AND packaged builds.
 if (process.platform === 'linux') {
   // Required for transparent BrowserWindow on Linux compositors (X11/Wayland)
   app.commandLine.appendSwitch('enable-transparent-visuals');
-  // Prevents transparency artifacts on some Linux DEs without disabling full GPU
-  app.commandLine.appendSwitch('disable-gpu-compositing');
+  // Prevents transparency artifacts on some Linux DEs without disabling full GPU —
+  // but on native Wayland (Hyprland) a hidden window with this switch never composites
+  // a first frame, so `ready-to-show` never fires and the window never appears.
+  // Skip it when the compositor draws the chrome; keep it everywhere else.
+  if (windowChrome !== 'compositor') {
+    app.commandLine.appendSwitch('disable-gpu-compositing');
+  }
   // Electron sandbox fix — prevents "credentials.cc: Permission denied" crash on Linux
   // when kernel.unprivileged_userns_clone=0 (common on Ubuntu, Debian, Fedora)
   app.commandLine.appendSwitch('no-sandbox');
+  // With GPU compositing on (Hyprland) the renderer needs POSIX shared memory; where
+  // /dev/shm is restricted the renderer dies at startup and the window stays blank.
+  app.commandLine.appendSwitch('disable-dev-shm-usage');
 }
 
 let mainWindow;
+// Hyprland: Electron minimize/maximize are no-ops there; use the desktop's own commands.
+const compositorWindowControls =
+  windowChrome === 'compositor' ? new HyprlandWindowControls(execFilePort, process.pid) : null;
 const activeDownloadProcesses = new Set();
 
 // Detect Ollama models directory (env var > symlink > stored > default)
@@ -118,13 +146,22 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1300,
     height: 1250,
+    minWidth: MIN_WINDOW_SIZE.width,
+    minHeight: MIN_WINDOW_SIZE.height,
     show: false,
     frame: false,
     transparent: true,
     titleBarStyle: 'hiddenInset',
+    // App-drawn chrome (Linux non-Hyprland, Windows): the system resize border sits
+    // out in the transparent shadow margin, so the renderer's own grab strips on the
+    // visible panel edge do the resizing instead. macOS and Hyprland keep system resize.
+    resizable: !usesAppDrawnResize(process.platform, windowChrome),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      // Sandboxed preloads cannot require local modules (window-chrome.js), and the
+      // sandboxed renderer cannot create the shared memory the GPU path needs.
+      sandbox: false,
       preload: path.join(__dirname, 'preload.js'),
       webviewTag: true,
     },
@@ -1245,22 +1282,50 @@ ipcMain.handle('pull-ollama-model', async (event, modelName) => {
 });
 
 // Window controls (IPC — wired to title bar buttons)
-ipcMain.handle('window-minimize', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+ipcMain.handle('window-minimize', async () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  // Hyprland: Electron minimize() is a no-op; ask the desktop instead, matching
+  // this app's own window by pid. Fall back to Electron on failure.
+  if (compositorWindowControls && (await compositorWindowControls.minimize().catch(() => false))) {
+    return;
+  }
+  mainWindow.minimize();
 });
 
-ipcMain.handle('window-maximize', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize();
-    } else {
-      mainWindow.maximize();
-    }
+ipcMain.handle('window-maximize', async () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  // Hyprland: app maximize requests are suppressed (e.g. Omarchy); use the desktop's
+  // own fullscreen/maximize toggle instead. Fall back to Electron on failure.
+  if (
+    compositorWindowControls &&
+    (await compositorWindowControls.toggleMaximize().catch(() => false))
+  ) {
+    return;
+  }
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
   }
 });
 
 ipcMain.handle('window-close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+});
+
+// Bounds for the renderer's app-drawn resize grab strips (see window-resize.js).
+ipcMain.handle('window-get-bounds', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  return mainWindow.getBounds();
+});
+
+ipcMain.handle('window-set-bounds', (_event, bounds) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { success: false };
+  // Bounds come from the renderer — validate and clamp before applying.
+  const safe = sanitizeBounds(bounds, MIN_WINDOW_SIZE);
+  if (!safe) return { success: false, error: 'invalid bounds' };
+  mainWindow.setBounds(safe);
+  return { success: true };
 });
 
 // Get running models

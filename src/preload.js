@@ -1,7 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const { detectWindowChrome } = require('./window-chrome');
 
 // Expose protected methods for Ollama Wrangler
 contextBridge.exposeInMainWorld('electronAPI', {
+  // Window chrome: 'compositor' (Hyprland draws the edge) or 'app' (renderer draws
+  // the shadow). Computed here because this preload is plain CommonJS, not bundled,
+  // so process.env is a live read.
+  windowChrome: detectWindowChrome(process.platform, process.env),
+  platform: process.platform,
   // Ollama status
   checkOllama: () => ipcRenderer.invoke('check-ollama'),
 
@@ -41,6 +47,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),
   windowMaximize: () => ipcRenderer.invoke('window-maximize'),
   windowClose: () => ipcRenderer.invoke('window-close'),
+
+  // Bounds for the app-drawn resize grab strips
+  windowGetBounds: () => ipcRenderer.invoke('window-get-bounds'),
+  windowSetBounds: bounds => ipcRenderer.invoke('window-set-bounds', bounds),
 
   // Event listeners — use removeAllListeners before re-registering to prevent
   // duplicate handler accumulation (listeners are registered once at startup).

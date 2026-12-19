@@ -86,3 +86,4 @@ cache/
 # npm
 .npm
 .eslintcache
+!.env.example
